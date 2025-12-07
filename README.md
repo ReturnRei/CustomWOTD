@@ -1,5 +1,7 @@
 ## Tweak Word of the day screensaver in MacOs to make your own lists
 
+Doesn't work anymore because of changes in screensaver format and security hardenings by Apple 
+
 ```
 Usage
 
