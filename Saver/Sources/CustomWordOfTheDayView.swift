@@ -2,9 +2,18 @@ import AppKit
 import CoreText
 import ScreenSaver
 
-/// `ScreenSaverView` subclass that renders triplets out of the bundled
-/// `wordlist.json`. The screensaver itself is dumb on purpose — all the
-/// language-neutral logic lives in `WordOfTheDayKit`.
+/// Screensaver view that mirrors Apple's Word of the Day UX:
+///
+///   * pastel gradient background
+///   * bold dark "headword" anchored to the left third of the screen
+///   * small light "secondary" (furigana / pronunciation) tucked directly
+///     under the headword
+///   * "tertiary" sense line below, wrapping across the lower half
+///   * 3-5 faint ghost copies of other entries' primaries drifting slowly
+///     across the background at varied sizes
+///
+/// All language-specific assumptions live in the bundled wordlist + the
+/// `WotDTheme` struct; the rendering itself is generic.
 @objc(CustomWordOfTheDayView)
 public final class CustomWordOfTheDayView: ScreenSaverView {
 
@@ -12,9 +21,10 @@ public final class CustomWordOfTheDayView: ScreenSaverView {
 
     private let selector: EntrySelector?
     private let loadError: String?
-    private var currentEntry: WordEntry?
-    private let rotation: TimeInterval = 8
-    private var lastRotation: Date = .distantPast
+    private var current: WordEntry?
+    private var theme: WotDTheme = .blueDay
+    private let entryInterval: TimeInterval = 12
+    private var lastEntryRotation: Date = .distantPast
 
     // MARK: - Layers
 
@@ -22,6 +32,7 @@ public final class CustomWordOfTheDayView: ScreenSaverView {
     private let primaryLayer = CATextLayer()
     private let secondaryLayer = CATextLayer()
     private let tertiaryLayer = CATextLayer()
+    private var ghostLayers: [CATextLayer] = []
 
     // MARK: - Lifecycle
 
@@ -44,44 +55,55 @@ public final class CustomWordOfTheDayView: ScreenSaverView {
         super.init(frame: frame, isPreview: isPreview)
         wantsLayer = true
         layer = CALayer()
-        layer?.backgroundColor = NSColor.black.cgColor
-
         setupLayers()
-        rotate(force: true)
-
+        rotateEntry(force: true)
+        spawnGhosts()
         animationTimeInterval = 1.0 / 30.0
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) not supported for screensaver bundles")
-    }
+    required init?(coder: NSCoder) { fatalError() }
 
-    // MARK: - Layer setup
+    // MARK: - Setup
 
     private func setupLayers() {
         guard let root = layer else { return }
 
         backgroundLayer.frame = bounds
-        backgroundLayer.colors = [
-            NSColor(displayP3Red: 0.07, green: 0.08, blue: 0.11, alpha: 1).cgColor,
-            NSColor(displayP3Red: 0.02, green: 0.02, blue: 0.04, alpha: 1).cgColor,
-        ]
-        backgroundLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
-        backgroundLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        applyGradient()
         root.addSublayer(backgroundLayer)
 
         let scale = NSScreen.main?.backingScaleFactor ?? 2
+
+        // Ghost layers go behind the foreground but above the gradient.
+        for _ in 0..<5 {
+            let ghost = CATextLayer()
+            ghost.contentsScale = scale
+            ghost.alignmentMode = .center
+            ghost.isWrapped = false
+            ghost.foregroundColor = theme.ghostColor.cgColor
+            ghost.opacity = 0
+            root.addSublayer(ghost)
+            ghostLayers.append(ghost)
+        }
+
         for textLayer in [primaryLayer, secondaryLayer, tertiaryLayer] {
             textLayer.contentsScale = scale
-            textLayer.alignmentMode = .center
             textLayer.isWrapped = true
-            textLayer.foregroundColor = NSColor.white.cgColor
-            textLayer.truncationMode = .end
             root.addSublayer(textLayer)
         }
-        secondaryLayer.foregroundColor = NSColor(white: 0.78, alpha: 1).cgColor
-        tertiaryLayer.foregroundColor = NSColor(white: 0.62, alpha: 1).cgColor
+        primaryLayer.alignmentMode = .left
+        secondaryLayer.alignmentMode = .left
+        tertiaryLayer.alignmentMode = .left
+        primaryLayer.foregroundColor = theme.primaryColor.cgColor
+        secondaryLayer.foregroundColor = theme.secondaryColor.cgColor
+        tertiaryLayer.foregroundColor = theme.tertiaryColor.cgColor
+    }
+
+    private func applyGradient() {
+        backgroundLayer.colors = [theme.topColor.cgColor, theme.bottomColor.cgColor]
+        backgroundLayer.startPoint = CGPoint(x: 0.0, y: 1.0)
+        backgroundLayer.endPoint = CGPoint(x: 1.0, y: 0.0)
     }
 
     // MARK: - Layout
@@ -89,28 +111,30 @@ public final class CustomWordOfTheDayView: ScreenSaverView {
     public override func layout() {
         super.layout()
         backgroundLayer.frame = bounds
-        layoutText()
+        layoutForeground()
+        relayoutGhosts(reset: false)
     }
 
     public override func resize(withOldSuperviewSize oldSize: NSSize) {
         super.resize(withOldSuperviewSize: oldSize)
         backgroundLayer.frame = bounds
-        layoutText()
+        layoutForeground()
+        relayoutGhosts(reset: true)
     }
 
-    private func layoutText() {
-        guard bounds.width > 0 && bounds.height > 0 else { return }
+    private func layoutForeground() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
 
         let primary: String
         let secondary: String
         let tertiary: String
-        if let entry = currentEntry {
+        if let entry = current {
             primary = entry.primary
             secondary = entry.secondary
             tertiary = entry.tertiary
         } else if let loadError {
             primary = "Custom WotD"
-            secondary = "no wordlist"
+            secondary = ""
             tertiary = loadError
         } else {
             primary = "Custom WotD"
@@ -118,42 +142,62 @@ public final class CustomWordOfTheDayView: ScreenSaverView {
             tertiary = ""
         }
 
-        // Sizing scales with the short side so the layout reads well in both
-        // preview tile and full-screen contexts. The ratios were chosen to
-        // mirror Apple's WotD proportions (~headword 18%, secondary 6%,
-        // sense 4.5% of view height) without copying exact metrics.
+        // Vertical proportions roughly match the reference photo: the
+        // headword anchors around the upper third, with secondary tucked
+        // immediately below it and the sense line wrapping into the middle.
         let h = bounds.height
-        let primaryPt = max(28, h * 0.18)
-        let secondaryPt = max(14, h * 0.055)
-        let tertiaryPt = max(12, h * 0.038)
+        let w = bounds.width
 
-        primaryLayer.font = roundedFont(size: primaryPt, weight: .semibold)
-        primaryLayer.fontSize = primaryPt
-        secondaryLayer.font = roundedFont(size: secondaryPt, weight: .regular)
-        secondaryLayer.fontSize = secondaryPt
-        tertiaryLayer.font = roundedFont(size: tertiaryPt, weight: .light)
-        tertiaryLayer.fontSize = tertiaryPt
+        let primaryPt = h * 0.22
+        let secondaryPt = h * 0.045
+        let tertiaryPt = h * 0.038
 
-        primaryLayer.string = primary
-        secondaryLayer.string = secondary
-        tertiaryLayer.string = tertiary
+        primaryLayer.string = NSAttributedString(string: primary, attributes: [
+            .font: roundedFont(size: primaryPt, weight: theme.primaryWeight),
+            .foregroundColor: theme.primaryColor,
+        ])
+        secondaryLayer.string = NSAttributedString(string: secondary, attributes: [
+            .font: roundedFont(size: secondaryPt, weight: .regular),
+            .foregroundColor: theme.secondaryColor,
+            .kern: secondaryPt * 0.15 as NSNumber,
+        ])
+        tertiaryLayer.string = NSAttributedString(string: tertiary, attributes: [
+            .font: roundedFont(size: tertiaryPt, weight: .regular),
+            .foregroundColor: theme.tertiaryColor,
+        ])
 
-        let sideMargin = bounds.width * 0.08
-        let textWidth = bounds.width - 2 * sideMargin
-        let primaryHeight = primaryPt * 1.25
-        let secondaryHeight = secondaryPt * 1.4
-        let tertiaryHeight = tertiaryPt * 1.6 * 3
-        let gap = h * 0.025
+        // Sizing the headword: take its natural width up to the right margin.
+        let leftMargin = w * 0.10
+        let rightMargin = w * 0.08
+        let availableWidth = w - leftMargin - rightMargin
 
-        let block = primaryHeight + gap + secondaryHeight + gap + tertiaryHeight
-        let top = (bounds.height + block) / 2
+        let primarySize = (primaryLayer.string as? NSAttributedString)?
+            .boundingRect(with: NSSize(width: availableWidth, height: .greatestFiniteMagnitude),
+                          options: [NSString.DrawingOptions.usesLineFragmentOrigin]).size ?? .zero
+        let primaryW = min(primarySize.width + primaryPt * 0.2, availableWidth)
+        let primaryH = primaryPt * 1.15
+        let baselineY = h * 0.62
 
-        primaryLayer.frame = CGRect(x: sideMargin, y: top - primaryHeight,
-                                    width: textWidth, height: primaryHeight)
-        secondaryLayer.frame = CGRect(x: sideMargin, y: top - primaryHeight - gap - secondaryHeight,
-                                      width: textWidth, height: secondaryHeight)
-        tertiaryLayer.frame = CGRect(x: sideMargin, y: top - primaryHeight - gap - secondaryHeight - gap - tertiaryHeight,
-                                     width: textWidth, height: tertiaryHeight)
+        primaryLayer.frame = CGRect(x: leftMargin, y: baselineY,
+                                    width: primaryW, height: primaryH)
+
+        // Secondary tucked just below the headword, left-aligned with it.
+        let secondaryH = secondaryPt * 1.4
+        secondaryLayer.frame = CGRect(
+            x: leftMargin + primaryPt * 0.08,
+            y: baselineY - secondaryH - h * 0.005,
+            width: primaryW,
+            height: secondaryH
+        )
+
+        // Tertiary wraps across most of the width, slightly indented.
+        let tertiaryH = tertiaryPt * 1.5 * 3
+        tertiaryLayer.frame = CGRect(
+            x: leftMargin + primaryPt * 0.08,
+            y: baselineY - secondaryH - tertiaryH - h * 0.04,
+            width: availableWidth,
+            height: tertiaryH
+        )
     }
 
     private func roundedFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
@@ -165,29 +209,151 @@ public final class CustomWordOfTheDayView: ScreenSaverView {
         return NSFont.systemFont(ofSize: size, weight: weight)
     }
 
+    // MARK: - Ghosts
+
+    private struct GhostConfig {
+        let entry: WordEntry
+        let fontSize: CGFloat
+        let startX: CGFloat
+        let endX: CGFloat
+        let y: CGFloat
+        let duration: TimeInterval
+        let opacity: Float
+    }
+
+    private func spawnGhosts() {
+        relayoutGhosts(reset: true)
+    }
+
+    private func relayoutGhosts(reset: Bool) {
+        guard !ghostLayers.isEmpty, bounds.width > 0 else { return }
+        let h = bounds.height
+        let w = bounds.width
+
+        for (index, ghost) in ghostLayers.enumerated() {
+            let cfg = randomGhostConfig(slot: index, width: w, height: h)
+            populate(ghost, with: cfg)
+            // First-paint each ghost at a random progress fraction so the
+            // screen looks populated immediately instead of slowly spawning
+            // words from offscreen.
+            let initialProgress = CGFloat.random(in: 0.05...0.85)
+            let startPosition = cfg.startX + (cfg.endX - cfg.startX) * initialProgress
+            ghost.position = CGPoint(x: startPosition, y: cfg.y)
+            ghost.opacity = cfg.opacity
+
+            if reset {
+                ghost.removeAllAnimations()
+                animateGhost(ghost, config: cfg, fromProgress: initialProgress)
+            }
+        }
+    }
+
+    private func populate(_ ghost: CATextLayer, with cfg: GhostConfig) {
+        let attr = NSAttributedString(string: cfg.entry.primary, attributes: [
+            .font: roundedFont(size: cfg.fontSize, weight: .bold),
+            .foregroundColor: theme.ghostColor,
+        ])
+        ghost.string = attr
+        let size = attr.boundingRect(
+            with: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
+            options: [NSString.DrawingOptions.usesLineFragmentOrigin]
+        ).size
+        ghost.bounds = CGRect(origin: .zero, size: CGSize(width: size.width + 16, height: size.height + 8))
+    }
+
+    private func randomGhostConfig(slot: Int, width w: CGFloat, height h: CGFloat) -> GhostConfig {
+        let pool = selector?.entries ?? []
+        let entry = pool.randomElement() ?? WordEntry(primary: "言葉", secondary: "ことば", tertiary: "word")
+        let fontSize = h * CGFloat.random(in: 0.10...0.28)
+        // Alternate slots between drifting left→right and right→left so the
+        // motion field doesn't feel one-directional.
+        let leftToRight = slot.isMultiple(of: 2)
+        let startX = leftToRight ? -w * 0.2 : w * 1.2
+        let endX = leftToRight ? w * 1.2 : -w * 0.2
+        let y = h * CGFloat.random(in: 0.15...0.90)
+        let duration = TimeInterval.random(in: 45...85)
+        let opacity = Float.random(in: 0.18...0.45)
+        return GhostConfig(entry: entry, fontSize: fontSize, startX: startX, endX: endX, y: y,
+                           duration: duration, opacity: opacity)
+    }
+
+    private func animateGhost(_ ghost: CATextLayer, config cfg: GhostConfig, fromProgress: CGFloat = 0) {
+        let remaining = max(0.05, 1.0 - fromProgress)
+        let duration = cfg.duration * TimeInterval(remaining)
+        let startX = cfg.startX + (cfg.endX - cfg.startX) * fromProgress
+
+        let position = CABasicAnimation(keyPath: "position.x")
+        position.fromValue = startX
+        position.toValue = cfg.endX
+        position.duration = duration
+        position.timingFunction = CAMediaTimingFunction(name: .linear)
+        position.repeatCount = 1
+        position.delegate = GhostAnimationProxy(view: self, ghost: ghost)
+        ghost.add(position, forKey: "drift")
+
+        // Fade in over the first 10% of the visible remainder, hold, then fade
+        // out over the last 15%. Skip the lead-in if we're spawning the layer
+        // already mid-drift so it doesn't pop.
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        if fromProgress > 0.1 {
+            fade.values = [cfg.opacity, cfg.opacity, 0.0]
+            fade.keyTimes = [0, 0.85, 1.0]
+        } else {
+            fade.values = [0.0, cfg.opacity, cfg.opacity, 0.0]
+            fade.keyTimes = [0, 0.15, 0.85, 1.0]
+        }
+        fade.duration = duration
+        fade.isRemovedOnCompletion = false
+        fade.fillMode = .forwards
+        ghost.add(fade, forKey: "fade")
+    }
+
+    fileprivate func ghostFinished(_ ghost: CATextLayer) {
+        guard let slot = ghostLayers.firstIndex(of: ghost) else { return }
+        let cfg = randomGhostConfig(slot: slot, width: bounds.width, height: bounds.height)
+        populate(ghost, with: cfg)
+        ghost.position = CGPoint(x: cfg.startX, y: cfg.y)
+        animateGhost(ghost, config: cfg)
+    }
+
     // MARK: - Rotation
 
-    private func rotate(force: Bool = false) {
+    private func rotateEntry(force: Bool = false) {
         let now = Date()
-        if !force && now.timeIntervalSince(lastRotation) < rotation { return }
-        lastRotation = now
+        if !force && now.timeIntervalSince(lastEntryRotation) < entryInterval { return }
+        lastEntryRotation = now
+
         if let selector {
-            currentEntry = selector.randomEntry(excluding: currentEntry)
+            current = selector.randomEntry(excluding: current)
         }
-        // Fade transition so consecutive entries don't snap.
+
         let fade = CATransition()
         fade.type = .fade
-        fade.duration = 0.6
+        fade.duration = 1.0
         for textLayer in [primaryLayer, secondaryLayer, tertiaryLayer] {
             textLayer.add(fade, forKey: "fade")
         }
-        layoutText()
+        layoutForeground()
     }
 
     public override func animateOneFrame() {
-        rotate()
+        rotateEntry()
     }
 
     public override var hasConfigureSheet: Bool { false }
     public override var configureSheet: NSWindow? { nil }
+}
+
+/// Bridge keeps the `animateGhost` recycling logic on the view while letting
+/// Core Animation invoke `animationDidStop` on a real `NSObject` subclass.
+private final class GhostAnimationProxy: NSObject, CAAnimationDelegate {
+    weak var view: CustomWordOfTheDayView?
+    weak var ghost: CATextLayer?
+    init(view: CustomWordOfTheDayView, ghost: CATextLayer) {
+        self.view = view; self.ghost = ghost
+    }
+    func animationDidStop(_ anim: CAAnimation, finished flag: Bool) {
+        guard flag, let view, let ghost else { return }
+        view.ghostFinished(ghost)
+    }
 }

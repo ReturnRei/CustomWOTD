@@ -37,6 +37,7 @@ KIT_SOURCES=(
   "$ROOT/Sources/WordOfTheDayKit/EntrySelector.swift"
 )
 SAVER_SOURCES=(
+  "$ROOT/Saver/Sources/WotDTheme.swift"
   "$ROOT/Saver/Sources/CustomWordOfTheDayView.swift"
 )
 
