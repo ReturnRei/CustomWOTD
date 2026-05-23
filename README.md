@@ -4,21 +4,11 @@
 
 ## Custom Word of the Day
 
-A from-scratch macOS screensaver that shows a rotating triplet — primary, secondary, tertiary — pulled from a CSV you provide. Built to replace Apple's Word of the Day screensaver after the macOS 14+ migration moved it to the read-only Sealed System Volume as a code-signed ExtensionKit extension that no longer accepts third-party word lists.
+A from-scratch macOS screensaver that shows a rotating triplet — primary, secondary, tertiary — pulled from a CSV.
 
-> [!WARNING]
-> This is a personal screensaver. The repo is public; never push private vocabulary lists upstream.
+Built to replace Apple's Word of the Day screensaver. Recent security measures made it hard to resign and "tamper with" the integrity of Apple screensavers.
 
-### What's in here
-
-```
-Sources/WordOfTheDayKit     # cross-platform core, Foundation only (works on iOS too)
-Sources/WordOfTheDayCLI     # wotd-build: CSV → wordlist.json
-Saver/                      # macOS .saver bundle (AppKit + ScreenSaver framework)
-scripts/                    # build, import, install, offscreen-render helpers
-Samples/                    # sample CSVs (Japanese + English)
-Tests/                      # XCTest coverage on the core
-```
+I use it to learn Japanese vocab.
 
 The kit deliberately uses the names `primary` / `secondary` / `tertiary` instead of `kanji` / `kana` / `meaning`. Any triplet works:
 
@@ -28,6 +18,8 @@ The kit deliberately uses the names `primary` / `secondary` / `tertiary` instead
 | English vocabulary        | headword      | pronunciation   | definition        |
 | Korean vocabulary         | hangul        | romanization    | meaning           |
 | Code review prompts       | title         | summary         | detail            |
+
+You don't have to fill the three types because of optional vars.
 
 ### Build & install
 
@@ -59,13 +51,6 @@ The screensaver is macOS-only — that's a platform limitation, not a code limit
 
 The boundary is intentional: the kit owns the data and selection logic, the platform owns the rendering.
 
-### Tests
-
-```
-swift test
-```
-
-Covers CSV parsing (including quoted commas and `""` escapes), JSON round-trip, and day-of-year selection determinism.
 
 ### CSV format
 
@@ -77,13 +62,3 @@ Three columns, UTF-8, no header row required:
 ```
 
 Fields with commas, quotes, or newlines must be quoted; embed quotes by doubling them (`""`).
-
-### How this differs from the original `wotd.py`
-
-The previous approach modified Apple's bundled `Word of the Day.saver` plist in place. On macOS 14+ that bundle is no longer a `.saver` — it's an ExtensionKit `.appex` with Apple-only private entitlements (`com.apple.private.tcc.allow`, etc.), parked on the Sealed System Volume. Three independent locks make in-place editing impossible without booting to Recovery and disabling both SIP and Authenticated Root:
-
-1. The SSV is mounted read-only and cryptographically sealed.
-2. Even a cloned `.appex` won't launch because `amfid` rejects private Apple entitlements on non-Apple code.
-3. The wallpaper picker only enumerates SSV-installed screensaver extensions.
-
-Rewriting as a self-contained `.saver` bundle in `~/Library/Screen Savers/` sidesteps all three: legacy savers are still hosted by `legacyScreenSaver.appex`, run sandboxed, and need no SIP changes.
