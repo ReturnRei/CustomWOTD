@@ -1,0 +1,7 @@
+a,b,c
+"single-column-test",just two columns here
+"contains, comma in primary",2-col with comma
+"very long primary that goes on and on and definitely should be shrunk so it fits","2-col long primary"
+"quoted ""quote"" in primary","also has ""quotes"" in tertiary"
+🚀 emoji primary,description with 🎉
+empty-secondary-3col,,with-tertiary

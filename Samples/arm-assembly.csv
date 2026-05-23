@@ -1,0 +1,15 @@
+"mov x1, #16",moves the immediate value 16 into the 64-bit register x1
+"add x2, x1, #4","x2 = x1 + 4; immediate add"
+"sub x3, x2, x1",x3 = x2 - x1
+"ldr x4, [x5]","load 8 bytes from the address held in x5 into x4"
+"str x6, [sp, #-16]!","push x6 onto the stack with a pre-indexed store (sp -= 16 first)"
+"ldp x29, x30, [sp], #16","pop the frame and link registers from the stack (post-increment)"
+"stp x29, x30, [sp, #-16]!","push frame and link registers as a single pair"
+"cmp x0, x1",compare x0 and x1 and set the NZCV flags
+"b.eq label",branch to label if the Z flag is set (equal)
+"bl _printf","branch and link: call _printf, return address goes into x30"
+ret,return: branch to the address held in x30 (link register)
+"svc #0",supervisor call: invoke the kernel (syscall number is in x16 on macOS)
+"adrp x0, _msg@PAGE",load the 4 KB page address of the symbol _msg into x0
+"orr x0, xzr, #1","idiomatic immediate load: x0 = 0 OR 1 = 1"
+"mrs x0, ttbr0_el1","read the EL1 translation table base register into x0"

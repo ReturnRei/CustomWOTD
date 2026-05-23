@@ -90,11 +90,10 @@ public final class CustomWordOfTheDayView: ScreenSaverView {
         for textLayer in [primaryLayer, secondaryLayer, tertiaryLayer] {
             textLayer.contentsScale = scale
             textLayer.isWrapped = true
+            textLayer.truncationMode = .end
+            textLayer.alignmentMode = .left
             root.addSublayer(textLayer)
         }
-        primaryLayer.alignmentMode = .left
-        secondaryLayer.alignmentMode = .left
-        tertiaryLayer.alignmentMode = .left
         primaryLayer.foregroundColor = theme.primaryColor.cgColor
         secondaryLayer.foregroundColor = theme.secondaryColor.cgColor
         tertiaryLayer.foregroundColor = theme.tertiaryColor.cgColor
@@ -126,78 +125,117 @@ public final class CustomWordOfTheDayView: ScreenSaverView {
         guard bounds.width > 0, bounds.height > 0 else { return }
 
         let primary: String
-        let secondary: String
-        let tertiary: String
+        let secondary: String?
+        let tertiary: String?
         if let entry = current {
             primary = entry.primary
             secondary = entry.secondary
             tertiary = entry.tertiary
         } else if let loadError {
             primary = "Custom WotD"
-            secondary = ""
+            secondary = nil
             tertiary = loadError
         } else {
             primary = "Custom WotD"
             secondary = "loading…"
-            tertiary = ""
+            tertiary = nil
         }
 
-        // Vertical proportions roughly match the reference photo: the
-        // headword anchors around the upper third, with secondary tucked
-        // immediately below it and the sense line wrapping into the middle.
         let h = bounds.height
         let w = bounds.width
 
-        let primaryPt = h * 0.22
-        let secondaryPt = h * 0.045
-        let tertiaryPt = h * 0.038
-
-        primaryLayer.string = NSAttributedString(string: primary, attributes: [
-            .font: roundedFont(size: primaryPt, weight: theme.primaryWeight),
-            .foregroundColor: theme.primaryColor,
-        ])
-        secondaryLayer.string = NSAttributedString(string: secondary, attributes: [
-            .font: roundedFont(size: secondaryPt, weight: .regular),
-            .foregroundColor: theme.secondaryColor,
-            .kern: secondaryPt * 0.15 as NSNumber,
-        ])
-        tertiaryLayer.string = NSAttributedString(string: tertiary, attributes: [
-            .font: roundedFont(size: tertiaryPt, weight: .regular),
-            .foregroundColor: theme.tertiaryColor,
-        ])
-
-        // Sizing the headword: take its natural width up to the right margin.
         let leftMargin = w * 0.10
         let rightMargin = w * 0.08
         let availableWidth = w - leftMargin - rightMargin
 
-        let primarySize = (primaryLayer.string as? NSAttributedString)?
-            .boundingRect(with: NSSize(width: availableWidth, height: .greatestFiniteMagnitude),
-                          options: [NSString.DrawingOptions.usesLineFragmentOrigin]).size ?? .zero
-        let primaryW = min(primarySize.width + primaryPt * 0.2, availableWidth)
-        let primaryH = primaryPt * 1.15
+        let secondaryPt = h * 0.045
+        let tertiaryPt = h * 0.038
+
+        // Find the largest primary font size that lets the string fit in
+        // ≤ 2 lines of `availableWidth`. Short strings stay headline-sized;
+        // long strings (assembly mnemonics, sentences) shrink and may wrap.
+        let primaryFit = sizePrimary(
+            primary, maxWidth: availableWidth, baseHeight: h, weight: theme.primaryWeight
+        )
+
+        primaryLayer.string = NSAttributedString(string: primary, attributes: [
+            .font: roundedFont(size: primaryFit.fontSize, weight: theme.primaryWeight),
+            .foregroundColor: theme.primaryColor,
+        ])
+        secondaryLayer.string = secondary.map { text in
+            NSAttributedString(string: text, attributes: [
+                .font: roundedFont(size: secondaryPt, weight: .regular),
+                .foregroundColor: theme.secondaryColor,
+                .kern: secondaryPt * 0.15 as NSNumber,
+            ])
+        }
+        tertiaryLayer.string = tertiary.map { text in
+            NSAttributedString(string: text, attributes: [
+                .font: roundedFont(size: tertiaryPt, weight: .regular),
+                .foregroundColor: theme.tertiaryColor,
+            ])
+        }
+        secondaryLayer.isHidden = (secondary == nil)
+        tertiaryLayer.isHidden = (tertiary == nil)
+
+        let primaryH = primaryFit.fontSize * 1.2 * CGFloat(primaryFit.lineCount)
         let baselineY = h * 0.62
 
         primaryLayer.frame = CGRect(x: leftMargin, y: baselineY,
-                                    width: primaryW, height: primaryH)
+                                    width: availableWidth, height: primaryH)
 
-        // Secondary tucked just below the headword, left-aligned with it.
-        let secondaryH = secondaryPt * 1.4
-        secondaryLayer.frame = CGRect(
-            x: leftMargin + primaryPt * 0.08,
-            y: baselineY - secondaryH - h * 0.005,
-            width: primaryW,
-            height: secondaryH
-        )
+        let indent = leftMargin + primaryFit.fontSize * 0.08
+        var cursorY = baselineY
 
-        // Tertiary wraps across most of the width, slightly indented.
-        let tertiaryH = tertiaryPt * 1.5 * 3
-        tertiaryLayer.frame = CGRect(
-            x: leftMargin + primaryPt * 0.08,
-            y: baselineY - secondaryH - tertiaryH - h * 0.04,
-            width: availableWidth,
-            height: tertiaryH
-        )
+        if secondary != nil {
+            let secondaryH = secondaryPt * 1.4
+            cursorY -= secondaryH + h * 0.005
+            secondaryLayer.frame = CGRect(x: indent, y: cursorY,
+                                          width: availableWidth, height: secondaryH)
+        }
+
+        if tertiary != nil {
+            let tertiaryH = tertiaryPt * 1.5 * 3
+            cursorY -= tertiaryH + h * 0.03
+            tertiaryLayer.frame = CGRect(x: indent, y: cursorY,
+                                         width: availableWidth, height: tertiaryH)
+        }
+    }
+
+    /// Pick a primary font size + line count so the headword fits in at most
+    /// two lines of `maxWidth`. Iterates from a headline base size down to a
+    /// readable floor — past that, allows wrapping to two lines; past that,
+    /// CATextLayer's `truncationMode = .end` adds an ellipsis.
+    private func sizePrimary(_ text: String, maxWidth: CGFloat,
+                             baseHeight h: CGFloat,
+                             weight: NSFont.Weight) -> (fontSize: CGFloat, lineCount: Int) {
+        let baseSize = h * 0.22
+        let oneLineMin = h * 0.09
+        let twoLineMin = h * 0.06
+
+        // First pass: shrink while still on one line.
+        var size = baseSize
+        while size > oneLineMin {
+            let font = roundedFont(size: size, weight: weight)
+            let width = (text as NSString).size(withAttributes: [.font: font]).width
+            if width <= maxWidth { return (size, 1) }
+            size *= 0.94
+        }
+
+        // Second pass: allow wrapping to two lines.
+        size = max(size, twoLineMin)
+        while size > twoLineMin {
+            let font = roundedFont(size: size, weight: weight)
+            let attr = NSAttributedString(string: text, attributes: [.font: font])
+            let bbox = attr.boundingRect(
+                with: NSSize(width: maxWidth, height: CGFloat.greatestFiniteMagnitude),
+                options: [NSString.DrawingOptions.usesLineFragmentOrigin,
+                          NSString.DrawingOptions.usesFontLeading]
+            )
+            if bbox.height <= size * 2.6 { return (size, 2) }
+            size *= 0.94
+        }
+        return (twoLineMin, 2)
     }
 
     private func roundedFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {

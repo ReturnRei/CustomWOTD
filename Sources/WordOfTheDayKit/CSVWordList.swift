@@ -1,16 +1,21 @@
 import Foundation
 
 public enum CSVError: Error, CustomStringConvertible, Equatable {
+    public enum RowProblem: String, Equatable {
+        case wrongColumnCount = "expected 2 or 3 columns"
+        case emptyPrimary = "primary (first column) is empty"
+    }
+
     case fileNotFound(URL)
-    case malformedRow(line: Int, content: String)
+    case malformedRow(line: Int, problem: RowProblem, content: String)
     case empty(URL)
 
     public var description: String {
         switch self {
         case .fileNotFound(let url):
             return "CSV file not found at \(url.path)"
-        case .malformedRow(let line, let content):
-            return "Row \(line) is not a 3-column triplet: \(content)"
+        case .malformedRow(let line, let problem, let content):
+            return "Row \(line): \(problem.rawValue) — got: \(content)"
         case .empty(let url):
             return "CSV at \(url.path) contained no usable rows"
         }
@@ -35,14 +40,39 @@ public struct CSVWordList: WordList {
         var rows: [WordEntry] = []
         for (index, record) in CSVWordList.records(in: raw).enumerated() {
             if record.allSatisfy({ $0.isEmpty }) { continue }
-            guard record.count == 3 else {
-                throw CSVError.malformedRow(line: index + 1, content: record.joined(separator: ","))
+            let entry: WordEntry
+            switch record.count {
+            case 3:
+                entry = WordEntry(
+                    primary: record[0],
+                    secondary: record[1],
+                    tertiary: record[2]
+                )
+            case 2:
+                // Two-column rows are (term, description) — secondary
+                // (the pronunciation/reading slot) is left nil so domains
+                // without a phonetic reading (assembly, code, prompts) can
+                // ship a flat key-value list.
+                entry = WordEntry(
+                    primary: record[0],
+                    secondary: nil,
+                    tertiary: record[1]
+                )
+            default:
+                throw CSVError.malformedRow(
+                    line: index + 1,
+                    problem: .wrongColumnCount,
+                    content: record.joined(separator: ",")
+                )
             }
-            rows.append(WordEntry(
-                primary: record[0],
-                secondary: record[1],
-                tertiary: record[2]
-            ))
+            guard !entry.primary.isEmpty else {
+                throw CSVError.malformedRow(
+                    line: index + 1,
+                    problem: .emptyPrimary,
+                    content: record.joined(separator: ",")
+                )
+            }
+            rows.append(entry)
         }
         guard !rows.isEmpty else {
             throw CSVError.empty(source ?? URL(fileURLWithPath: "<memory>"))
