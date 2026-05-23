@@ -1,3 +1,7 @@
+# Vibe disclaimer
+
+100% vibed
+
 ## Custom Word of the Day
 
 A from-scratch macOS screensaver that shows a rotating triplet — primary, secondary, tertiary — pulled from a CSV you provide. Built to replace Apple's Word of the Day screensaver after the macOS 14+ migration moved it to the read-only Sealed System Volume as a code-signed ExtensionKit extension that no longer accepts third-party word lists.
